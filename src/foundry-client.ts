@@ -13,6 +13,7 @@ import {
   parseCredentials,
   resolveCredentialIndex,
 } from "./core/credentials.js";
+import { resolveTarget, type FoundryTarget } from "./core/target.js";
 import {
   filterDocumentFields,
   filterDocumentsByWhere,
@@ -128,12 +129,14 @@ export class FoundryClient {
    * version cannot be determined, in which case a compatibility strategy that
    * satisfies both mechanisms is used.
    */
-  private async detectGeneration(hostname: string): Promise<number | null> {
+  private async detectGeneration(target: FoundryTarget): Promise<number | null> {
+    const hostname = target.authority;
     return new Promise((resolve) => {
       const req = this.https.request(
         {
-          hostname,
-          port: 443,
+          host: target.host,
+          port: target.port,
+          servername: target.servername,
           path: "/api/status",
           method: "GET",
         },
@@ -166,12 +169,14 @@ export class FoundryClient {
   /**
    * Perform GET /join to retrieve or generate a session cookie
    */
-  private async getSession(hostname: string): Promise<string> {
+  private async getSession(target: FoundryTarget): Promise<string> {
+    const hostname = target.authority;
     return new Promise((resolve, reject) => {
       const req = this.https.request(
         {
-          hostname,
-          port: 443,
+          host: target.host,
+          port: target.port,
+          servername: target.servername,
           path: "/join",
           method: "GET",
         },
@@ -193,17 +198,19 @@ export class FoundryClient {
    * Perform POST /join to authenticate
    */
   private async authenticate(
-    hostname: string,
+    target: FoundryTarget,
     sessionId: string,
     credential: FoundryCredential
   ): Promise<boolean> {
+    const hostname = target.authority;
     return new Promise((resolve, reject) => {
       const payload = buildJoinPayload(credential);
 
       const req = this.https.request(
         {
-          hostname,
-          port: 443,
+          host: target.host,
+          port: target.port,
+          servername: target.servername,
           path: "/join",
           method: "POST",
           headers: {
@@ -256,19 +263,24 @@ export class FoundryClient {
    * session to bind via waitForGameSession().
    */
   private connectWebSocket(
-    hostname: string,
+    target: FoundryTarget,
     sessionId: string,
     generation: number | null = null
   ): Promise<WebSocket> {
     return new Promise((resolve, reject) => {
-      const { url, headers } = selectSocketConnection(generation, hostname, sessionId);
+      const { url, headers } = selectSocketConnection(generation, target.authority, sessionId);
       this.logger.error(
         `[FoundryClient] Connecting to WebSocket (Foundry gen ${generation ?? "unknown"}): ${url}`
       );
 
-      const ws = headers
-        ? new this.WebSocketCtor(url, { headers })
-        : new this.WebSocketCtor(url);
+      // servername is passed explicitly so the certificate is validated against
+      // the name it was issued for even when dialling a different address. `ws`
+      // forwards unknown options through to tls.connect, but @types/ws does not
+      // declare the TLS options, hence the cast.
+      const ws = new this.WebSocketCtor(url, {
+        servername: target.servername,
+        ...(headers ? { headers } : {}),
+      } as WebSocket.ClientOptions);
 
       ws.on("open", () => {
       this.logger.error("[FoundryClient] WebSocket connection established");
@@ -387,29 +399,30 @@ export class FoundryClient {
     if (!this.connection || this.reconnecting) return;
 
     this.reconnecting = true;
-    const { hostname, credential, sessionId, generation } = this.connection;
+    const { credential, sessionId, generation } = this.connection;
+    const target = resolveTarget(credential);
 
     this.logger.error("[FoundryClient] Attempting to reconnect...");
 
     try {
       // Try to re-authenticate first
-      const success = await this.authenticate(hostname, sessionId, credential);
+      const success = await this.authenticate(target, sessionId, credential);
       if (success) {
-        const ws = await this.connectWebSocket(hostname, sessionId, generation);
+        const ws = await this.connectWebSocket(target, sessionId, generation);
         this.setupWebSocketHandlers(ws);
         await this.waitForGameSession(ws);
         this.connection.ws = ws;
         this.logger.error("[FoundryClient] Reconnection successful");
       } else {
         // Session may have expired, try full reconnect with new session
-        const newSessionId = await this.getSession(hostname);
+        const newSessionId = await this.getSession(target);
         const newSuccess = await this.authenticate(
-          hostname,
+          target,
           newSessionId,
           credential
         );
         if (newSuccess) {
-          const ws = await this.connectWebSocket(hostname, newSessionId, generation);
+          const ws = await this.connectWebSocket(target, newSessionId, generation);
           this.setupWebSocketHandlers(ws);
           await this.waitForGameSession(ws);
           this.connection.sessionId = newSessionId;
@@ -438,16 +451,17 @@ export class FoundryClient {
 
     for (let i = 0; i < this.credentials.length; i++) {
       const credential = this.credentials[i];
-      const hostname = credential.hostname;
+      const target = resolveTarget(credential);
+      const hostname = target.authority;
       this.logger.error(`[FoundryClient] Trying to connect to ${hostname}...`);
 
       try {
         // Step 1: GET /join to get session cookie
-        const sessionId = await this.getSession(hostname);
+        const sessionId = await this.getSession(target);
         this.logger.error(`[FoundryClient] Got session ID: ${sessionId}`);
 
         // Step 2: POST /join to authenticate
-        const success = await this.authenticate(hostname, sessionId, credential);
+        const success = await this.authenticate(target, sessionId, credential);
         if (!success) {
           this.logger.error(
             `[FoundryClient] Authentication failed for ${hostname}, trying next...`
@@ -456,10 +470,10 @@ export class FoundryClient {
         }
 
         // Step 3: Detect the Foundry generation to pick the session-binding strategy
-        const generation = await this.detectGeneration(hostname);
+        const generation = await this.detectGeneration(target);
 
         // Step 4: Establish WebSocket connection and wait for the game session to bind
-        const ws = await this.connectWebSocket(hostname, sessionId, generation);
+        const ws = await this.connectWebSocket(target, sessionId, generation);
         this.setupWebSocketHandlers(ws);
         await this.waitForGameSession(ws);
 
@@ -502,7 +516,8 @@ export class FoundryClient {
     const targetIndex = resolveCredentialIndex(this.credentials, identifier);
 
     const credential = this.credentials[targetIndex];
-    const hostname = credential.hostname;
+    const target = resolveTarget(credential);
+    const hostname = target.authority;
 
     this.logger.error(`[FoundryClient] Connecting to instance: ${credential._id} (${hostname})...`);
 
@@ -514,15 +529,15 @@ export class FoundryClient {
     }
 
     // Connect to the chosen instance
-    const sessionId = await this.getSession(hostname);
-    const success = await this.authenticate(hostname, sessionId, credential);
+    const sessionId = await this.getSession(target);
+    const success = await this.authenticate(target, sessionId, credential);
 
     if (!success) {
       throw new Error(`Authentication failed for ${hostname}`);
     }
 
-    const generation = await this.detectGeneration(hostname);
-    const ws = await this.connectWebSocket(hostname, sessionId, generation);
+    const generation = await this.detectGeneration(target);
+    const ws = await this.connectWebSocket(target, sessionId, generation);
     this.setupWebSocketHandlers(ws);
     await this.waitForGameSession(ws);
 
@@ -1076,11 +1091,14 @@ export class FoundryClient {
       contentType,
     });
 
+    const uploadTarget = resolveTarget(this.connection!.credential);
+
     return new Promise((resolve, reject) => {
       const req = this.https.request(
         {
-          hostname: this.connection!.hostname,
-          port: 443,
+          host: uploadTarget.host,
+          port: uploadTarget.port,
+          servername: uploadTarget.servername,
           path: "/upload",
           method: "POST",
           headers: {

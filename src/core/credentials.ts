@@ -3,6 +3,14 @@ export interface FoundryCredential {
   hostname: string;
   password: string;
   userid: string;
+  /** TCP port. Defaults to 443; may also be given as a `:port` suffix on hostname. */
+  port?: number;
+  /**
+   * TLS server name to validate the certificate against. Defaults to the host.
+   * Set this when dialling an address (loopback/LAN) that differs from the name
+   * the certificate was issued for.
+   */
+  servername?: string;
 }
 
 export interface CredentialInfo {

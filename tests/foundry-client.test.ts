@@ -1,6 +1,15 @@
 import { EventEmitter } from "events";
 import { FoundryClient } from "../src/foundry-client.js";
 import type { FoundryCredential } from "../src/core/credentials.js";
+import { resolveTarget } from "../src/core/target.js";
+
+/** Connection target for "host" on the default port, as resolveTarget would produce. */
+const HOST_TARGET = resolveTarget({
+  _id: "c",
+  hostname: "host",
+  password: "p",
+  userid: "u",
+});
 
 class TestWebSocket extends EventEmitter {
   static OPEN = 1;
@@ -70,7 +79,7 @@ describe("FoundryClient", () => {
     });
     const { client } = createClient({ https });
 
-    const sessionId = await (client as any).getSession("host");
+    const sessionId = await (client as any).getSession(HOST_TARGET);
     expect(sessionId).toBe("abc123");
   });
 
@@ -85,7 +94,7 @@ describe("FoundryClient", () => {
       crypto: { randomBytes: jest.fn(() => Buffer.alloc(12, 1)) },
     });
 
-    const sessionId = await (client as any).getSession("host");
+    const sessionId = await (client as any).getSession(HOST_TARGET);
     expect(sessionId).toBe(Buffer.alloc(12, 1).toString("hex"));
   });
 
@@ -99,7 +108,7 @@ describe("FoundryClient", () => {
     };
     const { client } = createClient({ https });
 
-    await expect((client as any).getSession("host"))
+    await expect((client as any).getSession(HOST_TARGET))
       .rejects.toThrow("GET /join failed for host");
   });
 
@@ -114,7 +123,7 @@ describe("FoundryClient", () => {
     });
     const { client } = createClient({ https });
 
-    const success = await (client as any).authenticate("host", "sid", {
+    const success = await (client as any).authenticate(HOST_TARGET, "sid", {
       _id: "x",
       hostname: "host",
       password: "pw",
@@ -133,7 +142,7 @@ describe("FoundryClient", () => {
     });
     const { client } = createClient({ https });
 
-    const success = await (client as any).authenticate("host", "sid", {
+    const success = await (client as any).authenticate(HOST_TARGET, "sid", {
       _id: "x",
       hostname: "host",
       password: "pw",
@@ -153,7 +162,7 @@ describe("FoundryClient", () => {
     };
     const { client } = createClient({ https });
 
-    await expect((client as any).authenticate("host", "sid", {
+    await expect((client as any).authenticate(HOST_TARGET, "sid", {
       _id: "x",
       hostname: "host",
       password: "pw",
@@ -172,7 +181,7 @@ describe("FoundryClient", () => {
     }
 
     const { client } = createClient({ WebSocketCtor: Ws });
-    const promise = (client as any).connectWebSocket("host", "sid");
+    const promise = (client as any).connectWebSocket(HOST_TARGET, "sid");
     created?.emit("open");
     await expect(promise).resolves.toBe(created);
     jest.useRealTimers();
@@ -189,7 +198,7 @@ describe("FoundryClient", () => {
     }
 
     const { client } = createClient({ WebSocketCtor: Ws });
-    const promise = (client as any).connectWebSocket("host", "sid");
+    const promise = (client as any).connectWebSocket(HOST_TARGET, "sid");
     created?.emit("error", new Error("boom"));
     await expect(promise).rejects.toThrow("WebSocket connection failed");
     jest.useRealTimers();
@@ -200,7 +209,7 @@ describe("FoundryClient", () => {
     class Ws extends TestWebSocket {}
     const { client } = createClient({ WebSocketCtor: Ws });
 
-    const promise = (client as any).connectWebSocket("host", "sid");
+    const promise = (client as any).connectWebSocket(HOST_TARGET, "sid");
     jest.advanceTimersByTime(10000);
 
     await expect(promise).rejects.toThrow("WebSocket connection timeout");
@@ -222,13 +231,13 @@ describe("FoundryClient", () => {
     }
 
     const { client } = createClient({ WebSocketCtor: Ws as any });
-    const promise = (client as any).connectWebSocket("host", "sid", 14);
+    const promise = (client as any).connectWebSocket(HOST_TARGET, "sid", 14);
     created?.emit("open");
 
     await expect(promise).resolves.toBe(created);
     expect(ctorUrl).toBe("wss://host/socket.io/?EIO=4&transport=websocket");
     expect(ctorUrl).not.toContain("session=sid");
-    expect(ctorOpts).toEqual({ headers: { Cookie: "session=sid" } });
+    expect(ctorOpts).toEqual({ servername: "host", headers: { Cookie: "session=sid" } });
     jest.useRealTimers();
   });
 
@@ -247,12 +256,14 @@ describe("FoundryClient", () => {
     }
 
     const { client } = createClient({ WebSocketCtor: Ws as any });
-    const promise = (client as any).connectWebSocket("host", "sid", 13);
+    const promise = (client as any).connectWebSocket(HOST_TARGET, "sid", 13);
     created?.emit("open");
 
     await expect(promise).resolves.toBe(created);
     expect(ctorUrl).toBe("wss://host/socket.io/?session=sid&EIO=4&transport=websocket");
-    expect(ctorOpts).toBeUndefined();
+    // v13 binds via the query param only, so no cookie header — but the TLS
+    // server name is still passed.
+    expect(ctorOpts).toEqual({ servername: "host" });
     jest.useRealTimers();
   });
 
@@ -266,9 +277,9 @@ describe("FoundryClient", () => {
     });
     const { client } = createClient({ https });
 
-    await expect((client as any).detectGeneration("host")).resolves.toBe(14);
+    await expect((client as any).detectGeneration(HOST_TARGET)).resolves.toBe(14);
     expect(https.request).toHaveBeenCalledWith(
-      expect.objectContaining({ hostname: "host", path: "/api/status", method: "GET" }),
+      expect.objectContaining({ host: "host", port: 443, path: "/api/status", method: "GET" }),
       expect.any(Function)
     );
   });
@@ -283,7 +294,7 @@ describe("FoundryClient", () => {
     });
     const { client } = createClient({ https });
 
-    await expect((client as any).detectGeneration("host")).resolves.toBeNull();
+    await expect((client as any).detectGeneration(HOST_TARGET)).resolves.toBeNull();
   });
 
   test("detectGeneration returns null on request error", async () => {
@@ -296,7 +307,7 @@ describe("FoundryClient", () => {
     };
     const { client } = createClient({ https });
 
-    await expect((client as any).detectGeneration("host")).resolves.toBeNull();
+    await expect((client as any).detectGeneration(HOST_TARGET)).resolves.toBeNull();
   });
 
   test("waitForGameSession resolves when the session is bound", async () => {
@@ -898,7 +909,8 @@ describe("FoundryClient", () => {
       expect(result.path).toBe("worlds/test/assets/test.png");
       expect(https.request).toHaveBeenCalledWith(
         expect.objectContaining({
-          hostname: "host",
+          host: "host",
+          port: 443,
           path: "/upload",
           method: "POST",
         }),
