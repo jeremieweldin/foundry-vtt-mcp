@@ -63,9 +63,49 @@ Create a file at `config/foundry_credentials.json`:
 
 **Fields:**
 - `_id` - A user-defined identifier for this credential entry (used to switch between instances)
-- `hostname` - The domain/IP of your FoundryVTT server
-- `userid` - Your Foundry user document ID (find by inspecting Users in Foundry admin panel)
+- `hostname` - The domain/IP of your FoundryVTT server. A scheme and trailing path are ignored, so `https://foundry.example.com/` and `foundry.example.com` are equivalent
+- `userid` - Your Foundry user document ID (find by inspecting Users in Foundry admin panel). This is the bare 16-character ID, not the `User.xxx` UUID form
 - `password` - Your Foundry user password
+- `port` (optional) - TCP port. Defaults to `443`. May also be given as a suffix on `hostname` (`foundry.example.com:30000`); an explicit `port` wins over a suffix
+- `servername` (optional) - TLS server name to validate the certificate against. Defaults to the host
+
+### Connecting on a non-standard port
+
+Foundry's own default port is 30000, and self-hosted installs often serve TLS on
+something other than 443. Set `port` to match:
+
+```json
+{
+  "_id": "my-campaign",
+  "hostname": "foundry.example.com",
+  "port": 30000,
+  "userid": "your-user-id",
+  "password": "your-password"
+}
+```
+
+### Connecting over the local network
+
+If your certificate is issued for a public DNS name, reaching the server by that
+name from inside the same network depends on your router hairpinning the
+connection back to itself, which is frequently slow or unreliable. Dialling the
+loopback or LAN address avoids that round trip, but the certificate then no
+longer matches the address being dialled.
+
+`servername` covers this: connect to the local address while still validating the
+certificate against the name it was issued for. Certificate verification stays
+fully enabled.
+
+```json
+{
+  "_id": "my-campaign",
+  "hostname": "127.0.0.1",
+  "port": 30000,
+  "servername": "foundry.example.com",
+  "userid": "your-user-id",
+  "password": "your-password"
+}
+```
 
 You can configure multiple Foundry instances and switch between them at runtime using the `choose_foundry_instance` tool.
 
